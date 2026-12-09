@@ -29,10 +29,32 @@
   #legend { font-size:15px; margin-top:12px; display:flex; flex-direction:column; gap:6px; }
   #legend span.i { margin-right:14px; white-space:nowrap; }
   #err { color:#ff8080; margin-top:10px; }
+  .citybar { display:flex; flex-wrap:wrap; align-items:center; gap:10px; margin:0 0 14px; }
+  .citybar label { color:var(--muted); font-size:14px; }
+  select { background:#111a32; color:var(--fg); border:1px solid var(--line); border-radius:8px; padding:8px 12px; font:inherit; min-width:190px; }
 </style>
 </head>
 <body>
-<h1>Précipitations - Rosporden</h1>
+<h1 id="pageTitle">Précipitations</h1>
+<div class="citybar">
+  <label for="citySelect">Commune :</label>
+  <select id="citySelect">
+    <option value="rosporden">Rosporden</option>
+    <option value="brest">Brest</option>
+    <option value="quimper">Quimper</option>
+    <option value="concarneau">Concarneau</option>
+    <option value="lorient">Lorient</option>
+    <option value="quimperle">Quimperlé</option>
+    <option value="morlaix">Morlaix</option>
+    <option value="saint-brieuc">Saint-Brieuc</option>
+    <option value="lannion">Lannion</option>
+    <option value="rennes">Rennes</option>
+    <option value="saint-malo">Saint-Malo</option>
+    <option value="vannes">Vannes</option>
+    <option value="pontivy">Pontivy</option>
+    <option value="fougeres">Fougères</option>
+  </select>
+</div>
 <div class="sub" id="meta">Chargement…</div>
 <div class="bar">
   <div id="models" class="bar" style="margin:0"></div>
@@ -57,9 +79,28 @@
 <div id="rerr" style="color:#ff8080;margin-top:6px"></div>
 
 <script>
-const URL_API = "https://api.open-meteo.com/v1/forecast?latitude=47.961&longitude=-3.835"
-  + "&daily=temperature_2m_max,temperature_2m_min,precipitation_sum&hourly=precipitation"
-  + "&models=ecmwf_ifs025,gfs_seamless,icon_seamless&timezone=Europe%2FParis&forecast_days=16";
+const CITIES = {
+  rosporden: { name: "Rosporden", lat: 47.961, lon: -3.835 },
+  brest: { name: "Brest", lat: 48.390, lon: -4.486 },
+  quimper: { name: "Quimper", lat: 47.996, lon: -4.102 },
+  concarneau: { name: "Concarneau", lat: 47.875, lon: -3.918 },
+  lorient: { name: "Lorient", lat: 47.748, lon: -3.366 },
+  quimperle: { name: "Quimperlé", lat: 47.872, lon: -3.550 },
+  morlaix: { name: "Morlaix", lat: 48.578, lon: -3.828 },
+  "saint-brieuc": { name: "Saint-Brieuc", lat: 48.514, lon: -2.765 },
+  lannion: { name: "Lannion", lat: 48.732, lon: -3.459 },
+  rennes: { name: "Rennes", lat: 48.117, lon: -1.678 },
+  "saint-malo": { name: "Saint-Malo", lat: 48.649, lon: -2.025 },
+  vannes: { name: "Vannes", lat: 47.658, lon: -2.760 },
+  pontivy: { name: "Pontivy", lat: 48.066, lon: -2.967 },
+  fougeres: { name: "Fougères", lat: 48.352, lon: -1.199 }
+};
+let currentCity = CITIES.rosporden;
+function buildApiUrl(city) {
+  return "https://api.open-meteo.com/v1/forecast?latitude=" + city.lat + "&longitude=" + city.lon
+    + "&daily=temperature_2m_max,temperature_2m_min,precipitation_sum&hourly=precipitation"
+    + "&models=ecmwf_ifs025,gfs_seamless,icon_seamless&timezone=Europe%2FParis&forecast_days=16";
+}
 
 const MODELS = {
   ecmwf_ifs025: { label: "ECMWF IFS", color: "#d36bff" },
@@ -83,6 +124,10 @@ function buildButtons() {
   });
 }
 tbtn.onclick = () => { showTemp = !showTemp; tbtn.classList.toggle("on", showTemp); draw(); };
+document.getElementById("citySelect").onchange = e => {
+  const city = CITIES[e.target.value];
+  if (city) loadCity(city);
+};
 
 const AGR = { high: "#3ecf8e", mid: "#f5a623", low: "#ff5c5c", na: "#6b7280" };
 const fmt = v => v.toFixed(1).replace(".", ",");
@@ -253,22 +298,37 @@ async function loadMeta() {
   meta = out; draw();
 }
 buildButtons();
-fetch(URL_API)
-  .then(r => { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
-  .then(j => {
+async function loadCity(city) {
+  currentCity = city;
+  document.getElementById("pageTitle").textContent = "Précipitations - " + city.name;
+  document.getElementById("meta").textContent = "Chargement des prévisions…";
+  document.getElementById("err").textContent = "";
+  document.getElementById("rerr").textContent = "";
+  try {
+    const response = await fetch(buildApiUrl(city));
+    if (!response.ok) throw new Error("HTTP " + response.status);
+    const j = await response.json();
     data = j;
+    selDay = 0;
     document.getElementById("meta").textContent =
       `${j.latitude.toFixed(2)}°N ${Math.abs(j.longitude).toFixed(2)}°W · ${Math.round(j.elevation)} m · fuseau ${j.timezone_abbreviation} · source Open-Meteo`;
-    draw(); loadMeta();
-  })
-  .catch(e => { document.getElementById("err").textContent = "Erreur de chargement : " + e.message; });
+    draw();
+    loadMeta();
+    marker.setLatLng([city.lat, city.lon]).setTooltipContent(city.name);
+    map.setView([city.lat, city.lon], 8);
+  } catch (e) {
+    document.getElementById("meta").textContent = "Prévisions indisponibles pour " + city.name;
+    document.getElementById("err").textContent = "Erreur de chargement : " + e.message;
+  }
+}
+loadCity(currentCity);
 
 // ---------- Radar RainViewer ----------
-const map = L.map("map", { maxZoom: 9 }).setView([47.961, -3.835], 7);
+const map = L.map("map", { maxZoom: 9 }).setView([currentCity.lat, currentCity.lon], 8);
 const ESRI = "https://server.arcgisonline.com/ArcGIS/rest/services/";
 L.tileLayer(ESRI + "Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}", { maxZoom: 16, attribution: "Esri" }).addTo(map);
 L.tileLayer(ESRI + "Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}", { maxZoom: 16, pane: "shadowPane" }).addTo(map);
-L.circleMarker([47.961, -3.835], { radius: 5, color: "#fff", fillColor: "#ff7a59", fillOpacity: 1 }).addTo(map).bindTooltip("Rosporden");
+const marker = L.circleMarker([currentCity.lat, currentCity.lon], { radius: 5, color: "#fff", fillColor: "#ff7a59", fillOpacity: 1 }).addTo(map).bindTooltip(currentCity.name);
 let frames = [], layers = [], idx = 0, playing = true, timer = null;
 const slider = document.getElementById("slider"), rtime = document.getElementById("rtime"), play = document.getElementById("play");
 
