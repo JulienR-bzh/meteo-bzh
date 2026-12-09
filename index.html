@@ -43,6 +43,9 @@
 <div id="legend"></div>
 <div id="err"></div>
 
+<h2 id="htitle">Détail horaire</h2>
+<div class="wrap" style="height:min(45vh,340px)"><canvas id="hc"></canvas></div>
+
 <h2>Radar de précipitations (2 dernières heures)</h2>
 <div id="map"></div>
 <div class="rbar">
@@ -55,7 +58,7 @@
 
 <script>
 const URL_API = "https://api.open-meteo.com/v1/forecast?latitude=47.961&longitude=-3.835"
-  + "&daily=temperature_2m_max,temperature_2m_min,precipitation_sum"
+  + "&daily=temperature_2m_max,temperature_2m_min,precipitation_sum&hourly=precipitation"
   + "&models=ecmwf_ifs025,gfs_seamless,icon_seamless&timezone=Europe%2FParis&forecast_days=16";
 
 const MODELS = {
@@ -63,7 +66,7 @@ const MODELS = {
   gfs_seamless: { label: "GFS",       color: "#4fc3f7" },
   icon_seamless:{ label: "ICON",      color: "#7b7bff" },
 };
-let meta = null, data = null, sel = "avg", showTemp = false, chart = null;
+let selDay = 0, hchart = null, meta = null, data = null, sel = "avg", showTemp = false, chart = null;
 
 const modelsDiv = document.getElementById("models");
 const tbtn = document.getElementById("tbtn");
@@ -84,8 +87,8 @@ tbtn.onclick = () => { showTemp = !showTemp; tbtn.classList.toggle("on", showTem
 const AGR = { high: "#3ecf8e", mid: "#f5a623", low: "#ff5c5c", na: "#6b7280" };
 const fmt = v => v.toFixed(1).replace(".", ",");
 
-// Pluie : alignement en % = 100 - (écart max-min / max(moyenne, 2 mm)) : le plancher de 2 mm évite qu'un 0 contre une pluie infime fasse chuter le score.
-// Écart <= 0,5 mm = aligné (peu de pluie ou pluie identique).
+// Pluie : alignement (%) = (prévision la plus faible + 1 mm) / (la plus forte + 1 mm).
+// Le +1 mm évite qu'un 0 contre une pluie infime paraisse en désaccord ; 6 mm contre 14,8 mm donne 44 % (orange).
 // Températures : écart absolu en °C (un % n'a pas de sens autour de 0 °C).
 function aggregate(prefix, mode) {
   const d = data.daily, keys = Object.keys(MODELS), mean = [], info = [];
@@ -97,8 +100,8 @@ function aggregate(prefix, mode) {
     let lvl = "na", align = null;
     if (v.length >= 2) {
       if (mode === "pct") {
-        align = sp <= 0.5 ? 100 : Math.max(0, Math.round(100 * (1 - sp / Math.max(m, 2))));
-        lvl = align >= 80 ? "high" : align >= 20 ? "mid" : "low";
+        align = Math.round(100 * (lo + 1) / (hi + 1));
+        lvl = align >= 70 ? "high" : align >= 35 ? "mid" : "low";
       } else lvl = sp <= 2 ? "high" : sp <= 4 ? "mid" : "low";
     }
     info.push({ lo, hi, n: v.length, lvl, align, mode });
@@ -149,7 +152,7 @@ function draw() {
   const dot = c => `<span style="color:${c}">●</span>`;
   const item = (c, t) => `<span class="i">${dot(c)} ${t}</span>`;
   document.getElementById("legend").innerHTML = (avg
-    ? `<div><b>Alignement des modèles (pluie)</b> : ${item(AGR.high, "≥ 80 %")}${item(AGR.mid, "20–80 %")}${item(AGR.low, "< 20 %")}${item(AGR.na, "1 modèle")}</div>`
+    ? `<div><b>Alignement des modèles (pluie)</b> = prévision la plus faible / la plus forte : ${item(AGR.high, "≥ 70 %")}${item(AGR.mid, "35–70 %")}${item(AGR.low, "< 35 %")}${item(AGR.na, "1 modèle")}</div>`
       + (showTemp ? `<div><b>Écart des modèles (températures)</b> : ${item(AGR.high, "≤ 2 °C")}${item(AGR.mid, "≤ 4 °C")}${item(AGR.low, "> 4 °C")}</div>` : "")
     : "") + metaHtml;
 
@@ -160,6 +163,10 @@ function draw() {
     options: {
       responsive: true, maintainAspectRatio: false,
       interaction: { mode: "index", intersect: false },
+      onClick: (e, _els, ch) => {
+        const pts = ch.getElementsAtEventForMode(e.native, "index", { intersect: false }, true);
+        if (pts.length) { selDay = pts[0].index; drawHourly(); }
+      },
       plugins: {
         legend: { display: !avg, labels: { color: "#e6e9f2" } },
         tooltip: { callbacks: { label: ctx => ctx.parsed.y == null ? null
@@ -172,6 +179,54 @@ function draw() {
         y1: { display: showTemp, position: "right", grid: { drawOnChartArea: false }, ticks: tick,
               title: { display: true, text: "°C", color: "#8b93a8" } },
       },
+    },
+  });
+  drawHourly();
+}
+
+// Détail horaire d'un jour (clic sur une barre du graphe journalier)
+function drawHourly() {
+  if (!data) return;
+  const h = data.hourly, day = data.daily.time[selDay], avg = sel === "avg";
+  const idx = []; h.time.forEach((t, i) => { if (t.startsWith(day)) idx.push(i); });
+  const labels = idx.map(i => h.time[i].slice(11, 13) + "h");
+  const keys = Object.keys(MODELS);
+  let ds;
+  if (avg) {
+    const mean = [], info = [];
+    idx.forEach(i => {
+      const v = keys.map(k => h["precipitation_" + k][i]).filter(x => x != null);
+      if (!v.length) { mean.push(null); info.push({ lvl: "na", n: 0 }); return; }
+      const lo = Math.min(...v), hi = Math.max(...v), m = v.reduce((a, b) => a + b, 0) / v.length, sp = hi - lo;
+      let lvl = "na", align = null;
+      if (v.length >= 2) {
+        align = Math.round(100 * (lo + 0.2) / (hi + 0.2));
+        lvl = align >= 70 ? "high" : align >= 35 ? "mid" : "low";
+      }
+      mean.push(m); info.push({ lo, hi, n: v.length, lvl, align });
+    });
+    ds = [{ label: "Pluie – moyenne", data: mean, _info: info, backgroundColor: info.map(i => AGR[i.lvl]) }];
+  } else {
+    ds = [{ label: "Pluie – " + MODELS[sel].label, data: idx.map(i => h["precipitation_" + sel][i]), backgroundColor: MODELS[sel].color }];
+  }
+  const tot = (ds[0].data.reduce((a, b) => a + (b || 0), 0));
+  document.getElementById("htitle").textContent = "Détail horaire – "
+    + new Date(day + "T12:00").toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long" })
+    + ` (${fmt(tot)} mm) · cliquez sur un jour du graphe pour changer`;
+  if (hchart) hchart.destroy();
+  const grid = { color: "#2a3250" }, tick = { color: "#8b93a8" };
+  hchart = new Chart(document.getElementById("hc"), {
+    type: "bar", data: { labels, datasets: ds },
+    options: {
+      responsive: true, maintainAspectRatio: false, interaction: { mode: "index", intersect: false },
+      plugins: { legend: { display: false }, tooltip: { callbacks: {
+        label: c => c.parsed.y == null ? null : `${fmt(c.parsed.y)} mm/h`,
+        afterLabel: c => {
+          const inf = c.dataset._info && c.dataset._info[c.dataIndex];
+          if (!inf || !inf.n) return "";
+          return inf.n < 2 ? "1 seul modèle disponible" : `Alignement ${inf.align} % · modèles : de ${fmt(inf.lo)} à ${fmt(inf.hi)} mm (${inf.n})`;
+        } } } },
+      scales: { x: { grid, ticks: tick }, y: { beginAtZero: true, grid, ticks: tick, title: { display: true, text: "mm/h", color: "#8b93a8" } } },
     },
   });
 }
